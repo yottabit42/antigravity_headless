@@ -13,6 +13,10 @@ A lightweight Debian Testing (`debian:testing`) Docker container for running the
   - Full access to Debian package repositories.
   - Pre-configured `DEBIAN_FRONTEND=noninteractive` and non-interactive `dpkg` defaults to prevent stalls during automated package installations.
   - Full `root` access and passwordless `sudo` configured for the `antigravity` user.
+- **Automatic APT Package Persistence (`apt-package-persistence`)**:
+  - Ships with a built-in Antigravity plugin seeded into `/root/.gemini/config/plugins/apt-package-persistence/`.
+  - An always-on rule (`rules/AGENTS.md`) instructs Antigravity to record any `apt` packages it installs into `packages.txt` (and custom repository/toolchain setup into `setup.sh`) on your persistent `${GEMINI}` volume.
+  - On session start (`SessionStart` hook), `restore-packages.sh` performs a ~15ms batch `dpkg-query` check and automatically reinstalls any missing packages after a container rebuild or redeployment (waiting safely for `dpkg` locks via `flock`).
 - **Automated Cron Maintenance**:
   - Pre-configured in `/etc/cron.d/apt-auto-upgrade`:
     ```bash
@@ -146,6 +150,10 @@ docker exec -it antigravity-remote apt install -y python3-pip build-essential ht
 docker exec -it antigravity-remote bash
 apt update && apt install -y <package-name>
 ```
+### Persistent Package Tracking (`apt-package-persistence`)
+When you ask Antigravity to install utilities via `apt`, the built-in `apt-package-persistence` plugin automatically appends the package names to `/root/.gemini/config/plugins/apt-package-persistence/packages.txt` (and any custom PPAs, GPG keys, or toolchain setup commands to `setup.sh`).
+- If you install a package manually via `docker exec` and want it restored automatically whenever the container is recreated, add its package name to `/root/.gemini/config/plugins/apt-package-persistence/packages.txt`.
+- On the first Antigravity session after a container redeployment, missing packages are restored automatically in the background and reported in chat.
 ---
 ## Automated Cron Maintenance
 The reboot and daily upgrade cron job is located at `/etc/cron.d/apt-auto-upgrade`:
