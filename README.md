@@ -16,14 +16,12 @@ A lightweight Debian Testing (`debian:testing`) Docker container for running the
 - **Automatic APT Package Persistence (`apt-package-persistence`)**:
   - Ships with a built-in Antigravity plugin seeded into `/root/.gemini/config/plugins/apt-package-persistence/`.
   - An always-on rule (`rules/AGENTS.md`) instructs Antigravity to record any `apt` packages it installs into `packages.txt` (and custom repository/toolchain setup into `setup.sh`) on your persistent `${GEMINI}` volume.
-  - On session start (`SessionStart` hook), `restore-packages.sh` performs a ~15ms batch `dpkg-query` check and automatically reinstalls any missing packages after a container rebuild or redeployment (waiting safely for `dpkg` locks via `flock`).
+  - Runs automatically on container startup (`@reboot`) and overnight (`0 2 * * *`) via `/usr/local/bin/apt-maintenance.sh` (chained with system upgrades in `/etc/cron.d/apt-auto-upgrade` with zero `dpkg` lock contention and no Antigravity session required).
 - **Automated Cron Maintenance**:
-  - Pre-configured in `/etc/cron.d/apt-auto-upgrade`:
-    ```bash
-    apt update && apt dist-upgrade -y && apt autoremove -y && apt clean
-    ```
+  - Pre-configured in `/etc/cron.d/apt-auto-upgrade` using `/usr/local/bin/apt-maintenance.sh`:
+    - Runs custom `setup.sh` (once per container boot, or when modified), refreshes `apt` indexes, applies `dist-upgrade -y`, restores any missing packages from `packages.txt` (with per-package fallback if a batch fails), and cleans up with `autoremove -y && clean`.
   - Runs **on every reboot / container startup** (`@reboot`) and **at 02:00 overnight every day** (`0 2 * * *`).
-  - Output is logged to `/var/log/apt-cron.log`.
+  - Output is logged to `/var/log/apt-cron.log` and streamed to `docker logs`.
 - **Dockge & NAS Optimized**:
   - Fully self-contained `Dockerfile` (requires no separate auxiliary host scripts).
   - Designed for bind-mounting persistent host paths (e.g. `/mnt/vol1/docker/...`).
@@ -153,19 +151,21 @@ apt update && apt install -y <package-name>
 ### Persistent Package Tracking (`apt-package-persistence`)
 When you ask Antigravity to install utilities via `apt`, the built-in `apt-package-persistence` plugin automatically appends the package names to `/root/.gemini/config/plugins/apt-package-persistence/packages.txt` (and any custom PPAs, GPG keys, or toolchain setup commands to `setup.sh`).
 - If you install a package manually via `docker exec` and want it restored automatically whenever the container is recreated, add its package name to `/root/.gemini/config/plugins/apt-package-persistence/packages.txt`.
-- On the first Antigravity session after a container redeployment, missing packages are restored automatically in the background and reported in chat.
+- Whenever the container starts (`@reboot`) or runs nightly maintenance (`0 2 * * *`), `/usr/local/bin/apt-maintenance.sh` automatically runs `setup.sh`, upgrades the base system, and reinstalls any missing packages from `packages.txt`—without waiting for an Antigravity session to open. Progress is logged to `/var/log/apt-cron.log` (visible in `docker logs`).
 ---
 ## Automated Cron Maintenance
-The reboot and daily upgrade cron job is located at `/etc/cron.d/apt-auto-upgrade`:
+The reboot and daily maintenance cron job is located at `/etc/cron.d/apt-auto-upgrade`:
 ```cron
 SHELL=/bin/bash
+HOME=/root
 PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
 DEBIAN_FRONTEND=noninteractive
-@reboot root apt update && apt dist-upgrade -y && apt autoremove -y && apt clean >> /var/log/apt-cron.log 2>&1
-0 2 * * * root apt update && apt dist-upgrade -y && apt autoremove -y && apt clean >> /var/log/apt-cron.log 2>&1
+
+@reboot root /usr/local/bin/apt-maintenance.sh >> /var/log/apt-cron.log 2>&1
+0 2 * * * root /usr/local/bin/apt-maintenance.sh >> /var/log/apt-cron.log 2>&1
 ```
-- **Reboot Maintenance**: When the container boots up, `cron` initializes and immediately executes the `@reboot` job.
-- **Daily Maintenance**: Automatically runs every morning at 02:00.
+- **Reboot Maintenance**: When the container boots up, `cron` initializes and immediately executes `/usr/local/bin/apt-maintenance.sh` (running `setup.sh`, `apt-get update && dist-upgrade`, restoring `packages.txt`, and cleaning up).
+- **Daily Maintenance**: Automatically runs every morning at 02:00, reconciling any newly added entries in `packages.txt` alongside system upgrades.
 - **View Maintenance Logs**:
   ```bash
   docker exec -it antigravity-remote tail -f /var/log/apt-cron.log
